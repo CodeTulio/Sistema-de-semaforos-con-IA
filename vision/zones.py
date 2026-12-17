@@ -15,6 +15,7 @@ def new_lane(name: str, points: list[list[float]] | None = None) -> dict[str, An
         "points": points or [],
         "visible": True,
         "enabled": True,
+        "approach": "",
     }
 
 
@@ -38,6 +39,7 @@ def normalize_lanes(raw_lanes: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "points": polygon.tolist(),
             "visible": bool(raw.get("visible", True)),
             "enabled": bool(raw.get("enabled", True)),
+            "approach": raw.get("approach") if raw.get("approach") in ("A", "B") else "",
         })
     return lanes
 
@@ -54,6 +56,7 @@ def save_lanes(path: str | Path, lanes: list[dict[str, Any]], frame_size: tuple[
                 "points": [[round(float(x), 7), round(float(y), 7)] for x, y in lane["points"]],
                 "visible": bool(lane.get("visible", True)),
                 "enabled": bool(lane.get("enabled", True)),
+                "approach": lane.get("approach", "") if lane.get("approach", "") in ("A", "B") else "",
             }
             for lane in lanes
         ],

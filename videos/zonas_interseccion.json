@@ -1,0 +1,72 @@
+{
+  "version": 2,
+  "coordinate_system": "normalized_0_1",
+  "source_size": {
+    "width": 958,
+    "height": 538
+  },
+  "lanes": [
+    {
+      "id": "0f9a439938",
+      "name": "Aproximación derecha (Vía A)",
+      "points": [
+        [
+          0.6,
+          0.16
+        ],
+        [
+          0.99,
+          0.16
+        ],
+        [
+          0.99,
+          0.62
+        ],
+        [
+          0.7,
+          0.58
+        ],
+        [
+          0.58,
+          0.38
+        ]
+      ],
+      "visible": true,
+      "enabled": true,
+      "approach": "A"
+    },
+    {
+      "id": "2caecae741",
+      "name": "Aproximación izquierda (Vía B)",
+      "points": [
+        [
+          0.0,
+          0.12
+        ],
+        [
+          0.3,
+          0.12
+        ],
+        [
+          0.42,
+          0.28
+        ],
+        [
+          0.34,
+          0.42
+        ],
+        [
+          0.24,
+          0.55
+        ],
+        [
+          0.0,
+          0.6
+        ]
+      ],
+      "visible": true,
+      "enabled": true,
+      "approach": "B"
+    }
+  ]
+}

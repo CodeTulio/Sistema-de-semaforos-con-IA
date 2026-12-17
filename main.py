@@ -2,18 +2,22 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+import time
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog,
-    QLabel, QMainWindow, QMessageBox, QPushButton, QScrollArea,
-    QSplitter, QVBoxLayout, QWidget,
+    QApplication, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+    QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMessageBox,
+    QPushButton, QScrollArea, QSplitter, QVBoxLayout, QWidget, QPlainTextEdit,
 )
 
 from ui.lane_card import LaneCard
 from ui.video_canvas import PALETTE, VideoCanvas
 from vision.detection_worker import DetectionWorker
 from vision.zones import load_lanes, new_lane, save_lanes
+from analysis.recommendation_engine import TimingConfig
+from simulation.traffic_controller import TrafficController
+from ui.virtual_traffic_light import VirtualTrafficLight
 
 
 APP_STYLE = """
@@ -71,6 +75,14 @@ class MainWindow(QMainWindow):
         self.worker: DetectionWorker | None = None
         self.last_frame_size: tuple[int, int] | None = None
         self.cards: dict[str, LaneCard] = {}
+        self._last_phase: str | None = None
+        self._last_reason: str | None = None
+        self.simulation_controller: TrafficController | None = None
+        self.simulation_started = 0.0
+        self.timing_config = TimingConfig()
+        self.simulation_timer = QTimer(self)
+        self.simulation_timer.setInterval(100)
+        self.simulation_timer.timeout.connect(self._simulation_tick)
         self._build_ui()
         self.setStyleSheet(APP_STYLE)
         self._refresh_lanes()
@@ -98,7 +110,7 @@ class MainWindow(QMainWindow):
         top.addStretch(1)
         self.source_info = QLabel(self.source_label)
         self.source_info.setObjectName("Muted")
-        self.source_info.setMaximumWidth(260)
+        self.source_info.setMaximumWidth(180)
         self.source_info.setWordWrap(True)
         top.addWidget(self.source_info)
         self.open_video_btn = QPushButton("Abrir vídeo")
@@ -114,7 +126,11 @@ class MainWindow(QMainWindow):
         self.stop_btn = QPushButton("Detener")
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self.stop_analysis)
-        for button in (self.open_video_btn, self.webcam_btn, self.start_btn, self.pause_btn, self.stop_btn):
+        self.simulation_btn = QPushButton("Probar simulación")
+        self.simulation_btn.clicked.connect(self.toggle_simulation)
+        self.timing_btn = QPushButton("Tiempos de fase")
+        self.timing_btn.clicked.connect(self.configure_timing)
+        for button in (self.open_video_btn, self.webcam_btn, self.start_btn, self.pause_btn, self.stop_btn, self.simulation_btn, self.timing_btn):
             top.addWidget(button)
         root.addWidget(toolbar)
 
@@ -129,7 +145,7 @@ class MainWindow(QMainWindow):
         viewer_header = QHBoxLayout()
         viewer_title = QLabel("Vista de cámara")
         viewer_title.setStyleSheet("font-size: 15px; font-weight: 700;")
-        self.mode_label = QLabel("SOLO OBSERVACIÓN · SIN CONTROL DE SEMÁFOROS")
+        self.mode_label = QLabel("DETECCIÓN DE VIDEO · CONTROL SOLO VIRTUAL")
         self.mode_label.setObjectName("Mode")
         viewer_header.addWidget(viewer_title)
         viewer_header.addStretch(1)
@@ -148,6 +164,50 @@ class MainWindow(QMainWindow):
         for card in (self.car_stat, self.moto_stat, self.light_stat, self.fps_stat):
             bottom_stats.addWidget(card)
         viewer_layout.addLayout(bottom_stats)
+
+        dashboard = QFrame()
+        dashboard.setObjectName("Panel")
+        dashboard_layout = QHBoxLayout(dashboard)
+        dashboard_layout.setContentsMargins(10, 8, 10, 8)
+        dashboard_layout.setSpacing(12)
+        lights_layout = QHBoxLayout()
+        self.light_a = VirtualTrafficLight("A")
+        self.light_b = VirtualTrafficLight("B")
+        lights_layout.addWidget(self.light_a)
+        lights_layout.addWidget(self.light_b)
+        dashboard_layout.addLayout(lights_layout)
+        status_column = QVBoxLayout()
+        self.phase_label = QLabel("Sin fase activa")
+        self.phase_label.setStyleSheet("font-weight:700; font-size:14px;")
+        self.elapsed_label = QLabel("Fase: — · Próxima transición: —")
+        self.demand_a_label = QLabel("Vía A: sin datos")
+        self.demand_b_label = QLabel("Vía B: sin datos")
+        self.phase_label.setWordWrap(True)
+        self.elapsed_label.setWordWrap(True)
+        self.elapsed_label.setStyleSheet("font-size: 12px; color: #B8C5D4;")
+        self.demand_a_label.setWordWrap(True)
+        self.demand_b_label.setWordWrap(True)
+        self.demand_a_label.setStyleSheet("font-size: 11px; color: #C5D0DE;")
+        self.demand_b_label.setStyleSheet("font-size: 11px; color: #C5D0DE;")
+        self.reason_label = QLabel("La máquina de fases opera solo sobre estas luces virtuales.")
+        self.reason_label.setWordWrap(True)
+        self.reason_label.setStyleSheet("font-size: 11px; color: #91A0B2;")
+        for label in (self.phase_label, self.elapsed_label, self.demand_a_label, self.demand_b_label, self.reason_label):
+            status_column.addWidget(label)
+        dashboard_layout.addLayout(status_column, 1)
+        history_column = QVBoxLayout()
+        history_title = QLabel("HISTORIAL DE FASES")
+        history_title.setObjectName("StatCaption")
+        self.decision_history = QPlainTextEdit()
+        self.decision_history.setReadOnly(True)
+        self.decision_history.setMaximumWidth(255)
+        self.decision_history.setMinimumHeight(80)
+        self.decision_history.setMaximumHeight(112)
+        self.decision_history.setPlaceholderText("Las decisiones aparecerán aquí.")
+        history_column.addWidget(history_title)
+        history_column.addWidget(self.decision_history)
+        dashboard_layout.addLayout(history_column)
+        viewer_layout.addWidget(dashboard)
         splitter.addWidget(viewer)
 
         # Panel lateral
@@ -261,6 +321,7 @@ class MainWindow(QMainWindow):
             card = LaneCard(lane, PALETTE[index % len(PALETTE)], lane["id"] == self.selected_lane_id)
             card.selected.connect(self.select_lane)
             card.setting_changed.connect(self.change_lane_setting)
+            card.approach_changed.connect(self.change_lane_approach)
             self.lanes_layout.addWidget(card)
             self.cards[lane["id"]] = card
         self.lanes_layout.addStretch(1)
@@ -291,6 +352,8 @@ class MainWindow(QMainWindow):
             self._set_source(index, f"Webcam {index}")
 
     def _set_source(self, source: int | str, label: str):
+        if self.simulation_timer.isActive():
+            self._stop_simulation()
         if self.worker and self.worker.isRunning():
             self.stop_analysis()
         self.source = source
@@ -304,13 +367,16 @@ class MainWindow(QMainWindow):
         self.status_label.setText(f"Origen seleccionado: {label}. Pulsa Iniciar análisis.")
 
     def start_analysis(self):
+        if self.simulation_timer.isActive():
+            self._stop_simulation()
         if self.source is None:
             QMessageBox.information(self, "Selecciona un origen", "Primero selecciona un archivo de vídeo o una webcam.")
             return
         if self.worker and self.worker.isRunning():
             return
-        self.worker = DetectionWorker(self.source, self.lanes)
+        self.worker = DetectionWorker(self.source, self.lanes, timing=self.timing_config)
         self.worker.frame_ready.connect(self.on_frame_ready)
+        self.worker.traffic_ready.connect(self.on_traffic_ready)
         self.worker.status_changed.connect(self.status_label.setText)
         self.worker.error_occurred.connect(self.show_worker_error)
         self.worker.finished.connect(self.on_worker_finished)
@@ -357,6 +423,115 @@ class MainWindow(QMainWindow):
         self.moto_stat.set_value(stats.get("motorcycles", 0))
         self.light_stat.set_value(stats.get("traffic_lights", 0))
         self.fps_stat.set_value(f"{fps:.1f}")
+
+    def change_lane_approach(self, lane_id: str, approach: str):
+        lane = next((item for item in self.lanes if item["id"] == lane_id), None)
+        if lane is None:
+            return
+        lane["approach"] = approach if approach in ("A", "B") else ""
+        self._sync_worker_lanes()
+        selected = f"Vía {lane['approach']}" if lane["approach"] else "sin asignar"
+        self.status_label.setText(f"{lane['name']} asignado a {selected}.")
+
+    @staticmethod
+    def _demand_text(approach: str, data: dict) -> str:
+        if not data.get("available"):
+            return f"Vía {approach}: sin configurar (asigne una zona)."
+        wait = data.get("average_wait_s")
+        wait_text = f"{wait:.1f} s" if wait is not None else "no disponible"
+        return (f"Vía {approach} · Presentes {data.get('present', '—')} · Esperando {data.get('waiting', '—')} · "
+                f"Espera {wait_text} · Demanda {data.get('demand_level', '—')} "
+                f"({data.get('demand_trend', '—')}) · Únicos {data.get('counted_total', 0)}")
+
+    def on_traffic_ready(self, traffic: dict, control: dict):
+        self._show_traffic_update(traffic, control)
+
+    def _show_traffic_update(self, traffic: dict, control: dict):
+        lights = control.get("lights", {})
+        self.light_a.set_state(lights.get("A", "red"))
+        self.light_b.set_state(lights.get("B", "red"))
+        self.phase_label.setText(control.get("phase_description", control.get("phase", "Sin fase activa")))
+        next_transition = control.get("next_transition_s")
+        next_text = f"{next_transition:.1f} s" if next_transition is not None else "por demanda o límite máximo"
+        self.elapsed_label.setText(f"Tiempo de fase: {control.get('elapsed_s', 0):.1f} s · Próxima transición: {next_text}")
+        self.demand_a_label.setText(self._demand_text("A", traffic.get("A", {})))
+        self.demand_b_label.setText(self._demand_text("B", traffic.get("B", {})))
+        self.reason_label.setText(f"Motivo: {control.get('reason', '—')}")
+        phase, reason = control.get("phase"), control.get("reason")
+        if phase != self._last_phase or reason != self._last_reason:
+            stamp = time.strftime("%H:%M:%S")
+            self.decision_history.appendPlainText(f"{stamp} · {control.get('phase_description', phase)} — {reason}")
+            self._last_phase, self._last_reason = phase, reason
+
+    def configure_timing(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Configuración de fases virtuales")
+        form = QFormLayout(dialog)
+        fields = {}
+        definitions = (
+            ("min_green_s", "Verde mínimo (s)", 1.0, 120.0),
+            ("max_green_s", "Verde máximo (s)", 1.0, 300.0),
+            ("yellow_s", "Amarillo (s)", 0.5, 15.0),
+            ("all_red_s", "Despeje todo-rojo (s)", 0.0, 10.0),
+            ("starvation_s", "Espera máxima antes de priorizar (s)", 5.0, 600.0),
+        )
+        for key, label, minimum, maximum in definitions:
+            control = QDoubleSpinBox(dialog)
+            control.setRange(minimum, maximum)
+            control.setDecimals(1)
+            control.setSingleStep(0.5)
+            control.setValue(getattr(self.timing_config, key))
+            fields[key] = control
+            form.addRow(label, control)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            self.timing_config = TimingConfig(**{key: control.value() for key, control in fields.items()},
+                                              demand_margin=self.timing_config.demand_margin)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Tiempos no válidos", str(exc))
+            return
+        self.status_label.setText("Tiempos guardados; se aplicarán al próximo análisis o simulación.")
+
+    def toggle_simulation(self):
+        if self.simulation_timer.isActive():
+            self._stop_simulation()
+            return
+        if self.worker and self.worker.isRunning():
+            QMessageBox.information(self, "Análisis activo", "Detén el análisis de video antes de iniciar la simulación independiente.")
+            return
+        self.simulation_controller = TrafficController(self.timing_config, start_time=0.0)
+        self.simulation_started = time.monotonic()
+        self._last_phase = self._last_reason = None
+        self.simulation_btn.setText("Detener simulación")
+        self.status_label.setText("Simulación activa · demanda sintética · no requiere cámara ni YOLO.")
+        self.simulation_timer.start()
+        self._simulation_tick()
+
+    def _simulation_tick(self):
+        if not self.simulation_controller:
+            return
+        now = time.monotonic() - self.simulation_started
+        heavy = "A" if int(now // 25) % 2 == 0 else "B"
+        light = "B" if heavy == "A" else "A"
+        traffic = {
+            heavy: {"available": True, "present": 8, "waiting": 4, "average_wait_s": min(30.0, now % 25),
+                    "demand_score": 15.0, "demand_level": "ALTA", "counted_total": int(now // 3), "estimated": True},
+            light: {"available": True, "present": 2, "waiting": 0, "average_wait_s": 0.0,
+                    "demand_score": 2.0, "demand_level": "BAJA", "counted_total": int(now // 8), "estimated": True},
+        }
+        control = self.simulation_controller.tick(now, traffic)
+        self._show_traffic_update(traffic, control)
+
+    def _stop_simulation(self):
+        self.simulation_timer.stop()
+        self.simulation_controller = None
+        self.simulation_btn.setText("Probar simulación")
+        self.status_label.setText("Simulación detenida.")
 
     def begin_add_lane(self):
         if self.canvas.drawing:

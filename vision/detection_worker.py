@@ -10,6 +10,10 @@ import numpy as np
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtGui import QImage
 
+from analysis.traffic_analyzer import TrafficAnalyzer
+from analysis.recommendation_engine import TimingConfig
+from simulation.traffic_controller import TrafficController
+
 
 PERSON = 0
 CAR = 2
@@ -72,14 +76,15 @@ def point_lane(xyxy: list[float], lanes: list[dict[str, Any]], width: int, heigh
 
 class DetectionWorker(QThread):
     frame_ready = Signal(QImage, object, object, float)
+    traffic_ready = Signal(object, object)
     status_changed = Signal(str)
     error_occurred = Signal(str)
 
     def __init__(self, source: int | str, lanes: list[dict[str, Any]], conf: float = .20,
-                 imgsz: int = 960, model_path: str = "yolo26n.pt", parent=None):
+                 imgsz: int = 960, model_path: str = "yolo26n.pt", timing: TimingConfig | None = None, parent=None):
         super().__init__(parent)
         self.source = source
-        self._lanes = [dict(lane) for lane in lanes]
+        self._lanes = [dict(lane, points=[point[:] for point in lane.get("points", [])]) for lane in lanes]
         self._lanes_lock = Lock()
         self._resume = Event()
         self._resume.set()
@@ -87,10 +92,11 @@ class DetectionWorker(QThread):
         self.conf = conf
         self.imgsz = imgsz
         self.model_path = model_path
+        self.timing = timing or TimingConfig()
 
     def set_lanes(self, lanes: list[dict[str, Any]]) -> None:
         with self._lanes_lock:
-            self._lanes = [dict(lane) for lane in lanes]
+            self._lanes = [dict(lane, points=[point[:] for point in lane.get("points", [])]) for lane in lanes]
 
     def pause(self) -> None:
         self._resume.clear()
@@ -122,7 +128,9 @@ class DetectionWorker(QThread):
             start_time = time.monotonic()
             last_emit = time.monotonic()
             histories: dict[int, dict[str, Any]] = {}
-            self.status_changed.emit("Analizando vídeo · modo observación")
+            traffic_analyzer = TrafficAnalyzer()
+            controller = TrafficController(self.timing, start_time=0.0)
+            self.status_changed.emit("Analizando vídeo · control virtual activo")
 
             while not self._stop_event.is_set():
                 if not self._resume.wait(timeout=.1):
@@ -151,7 +159,7 @@ class DetectionWorker(QThread):
                 )[0]
 
                 with self._lanes_lock:
-                    lanes = [dict(lane) for lane in self._lanes]
+                    lanes = [dict(lane, points=[point[:] for point in lane.get("points", [])]) for lane in self._lanes]
                 h, w = frame.shape[:2]
                 detections: list[dict[str, Any]] = []
                 count_ids: dict[str, set[int]] = {key: set() for key in ("cars", "motorcycles", "traffic_lights", "people")}
@@ -236,6 +244,7 @@ class DetectionWorker(QThread):
                             "class_id": display_class,
                             "track_id": track_id,
                             "lane_id": lane["id"] if lane else None,
+                            "approach": lane.get("approach", "") if lane else "",
                             "accepted": accepted,
                             "confirmed": confirmed,
                         })
@@ -244,6 +253,13 @@ class DetectionWorker(QThread):
                 expired = [key for key, value in histories.items() if video_time - value["last"] > 2.0]
                 for key in expired:
                     histories.pop(key, None)
+
+                traffic = traffic_analyzer.update(detections, lanes, video_time)
+                # Sincroniza las fases con la línea temporal del video; en webcam
+                # video_time es tiempo monotónico transcurrido desde el inicio.
+                control_now = video_time
+                control = controller.tick(control_now, traffic)
+                self.traffic_ready.emit(traffic, control)
 
                 # QImage se copia para que su memoria no dependa del buffer de OpenCV.
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)

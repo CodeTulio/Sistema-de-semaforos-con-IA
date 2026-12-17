@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 
 class LaneCard(QFrame):
     selected = Signal(str)
     setting_changed = Signal(str, str, bool)
+    approach_changed = Signal(str, str)
 
     def __init__(self, lane: dict, color: QColor, is_selected: bool = False, parent=None):
         super().__init__(parent)
@@ -47,6 +48,20 @@ class LaneCard(QFrame):
         controls.addStretch(1)
         controls.addWidget(self.enabled_check)
         root.addLayout(controls)
+
+        approach_row = QHBoxLayout()
+        approach_row.addWidget(QLabel("Asignar a:"))
+        self.approach_combo = QComboBox()
+        self.approach_combo.addItem("Sin asignar", "")
+        self.approach_combo.addItem("Vía A", "A")
+        self.approach_combo.addItem("Vía B", "B")
+        current = lane.get("approach", "")
+        self.approach_combo.setCurrentIndex(max(0, self.approach_combo.findData(current)))
+        self.approach_combo.currentIndexChanged.connect(
+            lambda _index: self.approach_changed.emit(self.lane_id, self.approach_combo.currentData())
+        )
+        approach_row.addWidget(self.approach_combo, 1)
+        root.addLayout(approach_row)
 
     def set_selected(self, selected: bool) -> None:
         self.setProperty("selected", selected)
